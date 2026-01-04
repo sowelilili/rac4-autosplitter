@@ -2,12 +2,16 @@
 // Created by Vetle Hjelle on 9/14/2021.
 //
 
+#include "include/customtypes.h"
 #include "include/ratchetron.h"
 #include "include/syscall8.h"
 
 #include <cell/pad.h>
+#include <sys/sys_types.h>
 
-#define PS3MAPI_RECV_SIZE  2048
+#define VERSION "2.2"
+
+#define PS3MAPI_RECV_SIZE 2048
 #define PS3MAPI_MAX_LEN	383
 #define API_REVISION 4
 
@@ -80,38 +84,39 @@ typedef unsigned char BYTE;
 #define RATCHETRON_CONNECT_NOTIF 	    "Ratchetron: Client connected [%s]\r\n"
 #define RATCHETRON_DISCONNECT_NOTIF     "Ratchetron: Client disconnected [%s]\r\n"
 
-struct MemorySub {
+#define MAX_NUM_SUBS 1024
+
+typedef struct MemorySub {
     u32 pid;
     u32 addr;
     u32 size;
     u8 cond;
     u64 value;  // if size is larger than u64, value is a ptr
     u8 type;  // memory subscription or freeze
-};
+} MemorySub;
 
-struct MemorySubContainer {
+typedef struct MemorySubContainer {
     struct MemorySub memory_sub;
     u32 id;
     u8 free;
+    u8 new;
     int sock_fd;
     u64 last_value;
     u32 tick_updated;
     u32 sent_last_tick;
-    struct MemorySubContainer* fwd;
-};
+} MemorySubContainer;
 
 struct MemorySubContainer *memory_sub_area = 0;
 u32 memory_sub_size = 0;
+u32 memory_subs = 0;
 
-struct AsyncDataDesc {
+typedef struct AsyncDataDesc {
     struct sockaddr_in sockaddr;
     int open;
     int tcp_sock_fd;
-};
+} AsyncDataDesc;
 
-int reallocating = 0;
-int debug_enabled = 0;
-
+int debug_enabled = 1;
 int ingame_status = 0;
 
 void debug_msg(const char *message) {
@@ -120,89 +125,38 @@ void debug_msg(const char *message) {
     }
 }
 
-// this doesn't work
-void reallocate_memory_sub_area() {
-    reallocating = 1;
-    memory_sub_area = (struct MemorySubContainer *)realloc(memory_sub_area, memory_sub_size);
-
-    // Fix fwd memory pointers
-    struct MemorySubContainer *current_btrfly = memory_sub_area;
-    while (1) {
-        if (current_btrfly->fwd == NULL) {
-            break;
-        }
-
-        current_btrfly->fwd = current_btrfly + 1;
-        current_btrfly = current_btrfly->fwd;
-    }
-
-    reallocating = 0;
-}
-
 u32 add_memory_sub(struct MemorySub *mem, int sock_fd) {
-    struct MemorySubContainer btrfly;
-    btrfly.id = 0;
-    btrfly.free = 0;
-    btrfly.fwd = 0;
-    btrfly.sock_fd = sock_fd;
+    struct MemorySubContainer container;
+    container.id = 0;
+    container.free = 0;
+    container.sock_fd = sock_fd;
+    container.last_value = UINT64_MAX - 1; 
+    container.memory_sub = *mem;
+    container.new = 1;
 
-    memcpy(&btrfly, mem, sizeof(struct MemorySub));
-
-    struct MemorySubContainer *current_btrfly = memory_sub_area;
-    while (1) {
-        // Allocate more memory
-        if ((u64)current_btrfly + sizeof(struct MemorySubContainer) > (u64)memory_sub_area + memory_sub_size) {
-            debug_msg("DEBUG: Allocating more memory for MemorySubContainers");
-            memory_sub_size = memory_sub_size + 1024;
-            reallocate_memory_sub_area();
-        }
-
-        btrfly.fwd = (current_btrfly + 1);
-        if (current_btrfly->fwd == NULL) {
-            // when fwd butterfly is null it means we haven't allocated this one yet
-            memcpy(current_btrfly, &btrfly, sizeof(struct MemorySubContainer));
-            break;
-        }
-
-        if (current_btrfly->free == 1) {
-            memcpy(current_btrfly, &btrfly, sizeof(struct MemorySubContainer));
-            break;
-        }
-
-        btrfly.id++;
-        current_btrfly = current_btrfly->fwd;
+    if (memory_subs < MAX_NUM_SUBS) {
+        memory_sub_area[memory_subs] = container;
+        memory_subs++;
+    } else {
+        show_msg("Too many memory subscriptions!");
     }
 
-    return btrfly.id;
+    return container.id;
 }
 
 void remove_memory_sub(u32 id) {
-    struct MemorySubContainer memorySubContainer = memory_sub_area[id];
-    memorySubContainer.free = 1;
-    memorySubContainer.sent_last_tick = 0;
-    memorySubContainer.tick_updated = 0;
-
-    memory_sub_area[id] = memorySubContainer;
+    MemorySubContainer* memorySubContainer = &memory_sub_area[id];
+    memorySubContainer->free = 1;
+    memorySubContainer->sent_last_tick = 0;
+    memorySubContainer->tick_updated = 0;
 }
 
 void remove_memory_sub_by_sock_fd(int sock_fd) {
-    struct MemorySubContainer *memorySubContainer = memory_sub_area;
-    do {
-        if (memorySubContainer->free == 1) {  // we don't do anything with free'd stuff
-            memorySubContainer = memorySubContainer->fwd;
-            continue;
+    for (int i = 0; i < MAX_NUM_SUBS; i++) {
+        if (memory_sub_area[i].free == 0 && memory_sub_area[i].sock_fd == sock_fd) {
+            remove_memory_sub(memory_sub_area[i].id);
         }
-
-        if (memorySubContainer->sock_fd == sock_fd) {
-            remove_memory_sub(memorySubContainer->id);
-        }
-
-        if (memorySubContainer->fwd == NULL) { // this means we reached the end
-            break;
-        }
-
-        memorySubContainer = memorySubContainer->fwd;
-    } while (1);
+    }
 }
 
 static void async_data_handle(u64 sa) {
@@ -232,33 +186,30 @@ static void async_data_handle(u64 sa) {
 
     u32 tick = 0;  // at 120 ticks per second it would take 414 days for this to overflow
     while (desc->open == 1) {
-        if (reallocating == 1) {  // wait for reallocation to finish
-            continue;
-        }
-
-        struct MemorySubContainer *memorySubContainer = memory_sub_area;
-
         if (ingame_status != IS_INGAME) {
             ingame_status = IS_INGAME;
 
+            // debug_msg()
             u8 resp[2] = { SRV_CMD_INGAME_CHANGED, ingame_status };
             sendto(s, &resp, sizeof(resp), 0, &sockaddr, sizeof(struct sockaddr_in));
         }
 
         if (!IS_INGAME) {
-            memorySubContainer->fwd = NULL;
             continue;
         }
 
-        while (memorySubContainer->fwd != NULL && IS_INGAME) {
-            if (memorySubContainer->free == 1 || memorySubContainer->sock_fd != owning_sock) {  // we don't do anything with free'd stuff or stuff that doesn't belong to this connection
-                memorySubContainer = memorySubContainer->fwd;
+        char buf[32];
+        sprintf(buf, "Looping: %d", memory_subs);
+        debug_msg(buf);
+        for (int i = 0; i < memory_subs; i++) {
+            MemorySubContainer* container = &memory_sub_area[i];
+            MemorySub memorySub = container->memory_sub;
+            // we don't do anything with free'd stuff or stuff that doesn't belong to this connection
+            if (container->free == 1 || container->sock_fd != owning_sock) {
                 continue;
             }
 
-            struct MemorySub memorySub = memorySubContainer->memory_sub;
             u64 curr_value;
-
             ps3mapi_get_memory(memorySub.pid, memorySub.addr, (char*)&curr_value, memorySub.size);
 
             int hit_conditional = 0;
@@ -268,7 +219,8 @@ static void async_data_handle(u64 sa) {
                     break;
                 }
                 case MEM_COND_CHANGED: {
-                    if (curr_value != memorySubContainer->last_value) {
+                    if (container->new || curr_value != container->last_value) {
+                        container->new = 0;
                         hit_conditional = 1;
                     }
                     break;
@@ -306,13 +258,13 @@ static void async_data_handle(u64 sa) {
                 if (memorySub.type == MEM_SUB_TYPE_FREEZE) {
                     ps3mapi_patch_process(memorySub.pid, memorySub.addr, (const char*)&memorySub.value, memorySub.size);
                 } else {
-                    memorySubContainer->tick_updated = tick;
-                    memorySubContainer->sent_last_tick = tick;
+                    container->tick_updated = tick;
+                    container->sent_last_tick = tick;
 
                     u8 resp[22] = {SRV_CMD_MEM_CHANGED};
-                    memcpy(&resp[1], &memorySubContainer->id, sizeof(memorySubContainer->id));
+                    memcpy(&resp[1], &container->id, sizeof(container->id));
                     memcpy(&resp[5], &memorySub.size, sizeof(memorySub.size));
-                    memcpy(&resp[9], &memorySubContainer->tick_updated, sizeof(memorySubContainer->tick_updated));
+                    memcpy(&resp[9], &container->tick_updated, sizeof(container->tick_updated));
                     memcpy(&resp[13], &curr_value, memorySub.size);
 
                     sendto(s, &resp, sizeof(resp), 0, &sockaddr, sizeof(struct sockaddr_in));
@@ -322,21 +274,19 @@ static void async_data_handle(u64 sa) {
             // since we're sending over UDP we just remind the client what the value was, if we lost any packets
             // this will make sure the client will know
             // this should remind the client every half a second (current_tick - last_sent_tick > 60)
-            if (memorySubContainer->memory_sub.type == MEM_SUB_TYPE_NOTIFY && tick - memorySubContainer->sent_last_tick > 60) {
-                memorySubContainer->sent_last_tick = tick;
+            // if (memorySub.type == MEM_SUB_TYPE_NOTIFY && tick - memory_sub_area[i].sent_last_tick > 60) {
+            //     container->sent_last_tick = tick;
 
-                u8 resp[22] = {SRV_CMD_MEM_CHANGED};
-                memcpy(&resp[1], &memorySubContainer->id, sizeof(memorySubContainer->id));
-                memcpy(&resp[5], &memorySub.size, sizeof(memorySub.size));
-                memcpy(&resp[9], &memorySubContainer->tick_updated, sizeof(memorySubContainer->tick_updated));
-                memcpy(&resp[13], &curr_value, memorySub.size);
+            //     u8 resp[22] = {SRV_CMD_MEM_CHANGED};
+            //     memcpy(&resp[1], &container->.id, sizeof(container->.id));
+            //     memcpy(&resp[5], &memorySub.size, sizeof(memorySub.size));
+            //     memcpy(&resp[9], &container->.tick_updated, sizeof(container->.tick_updated));
+            //     memcpy(&resp[13], &curr_value, memorySub.size);
 
-                sendto(s, &resp, sizeof(resp), 0, &sockaddr, sizeof(struct sockaddr_in));
-            }
+            //     sendto(s, &resp, sizeof(resp), 0, &sockaddr, sizeof(struct sockaddr_in));
+            // }
 
-            memorySubContainer->last_value = curr_value;
-
-            memorySubContainer = memorySubContainer->fwd;
+            container->last_value = curr_value;
         }
 
         sys_ppu_thread_yield();
@@ -627,9 +577,9 @@ static void handleclient_ps3mapi(u64 conn_s_ps3mapi_p)
 void ps3mapi_thread(__attribute__((unused)) u64 arg)
 {
     if (memory_sub_area == NULL) {
-        memory_sub_area = malloc(1024 * 32);
-        memset(memory_sub_area, 0, 1024 * 32);
-        memory_sub_size = 1024 * 32;
+        memory_sub_size = 1024 * sizeof(MemorySubContainer);
+        memory_sub_area = malloc(memory_sub_size);
+        memset(memory_sub_area, 0, memory_sub_size);
     }
 
     int core_minversion = 0;
@@ -638,14 +588,17 @@ void ps3mapi_thread(__attribute__((unused)) u64 arg)
         core_minversion = (int)(p1);
     }
 
-    //Check if ps3mapi core has a compatible min_version.
+    // Check if ps3mapi core has a compatible min_version.
     if((core_minversion != 0) && (PS3MAPI_CORE_MINVERSION == core_minversion)) {
         int list_s = NONE;
 
         relisten:
         if(working) {
             list_s = slisten(APIPORT, 128);
-            show_msg("Ratchetron loaded and listening.");
+
+            char msg_buf[32];
+            sprintf(msg_buf, "Ratchetron (v%s) loaded!", VERSION);
+            show_msg(msg_buf);
         } else {
             goto end;
         }

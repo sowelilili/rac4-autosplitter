@@ -27,7 +27,10 @@ PPU_PRX_LDLIBS	=	-lfs_stub -lnet_stub -lrtc_stub -lio_stub -lstdc_export_stub \
 PPU_CFLAGS +=	-Os -ffunction-sections -fdata-sections \
 				-fno-builtin-printf -nodefaultlibs -std=gnu99 \
 				-Wno-shadow -Wno-unused-parameter \
-				-Wno-format-nonliteral
+				-Wno-format-nonliteral \
+				-Wno-strict-prototypes \
+				-Wno-missing-prototypes \
+				-Wno-missing-declarations
 PPU_CFLAGS +=	-Wno-bad-function-cast
 
 #PPU_CFLAGS += -finline-limit=20
@@ -40,6 +43,6 @@ all:
 	$(MAKE) $(PPU_OBJS_DEPENDS)
 	$(PPU_PRX_STRIP) --strip-debug --strip-section-header $(PPU_PRX_TARGET)
 	# scetool -0 SELF -1 TRUE -s FALSE -2 0A -3 1070000052000001 -4 01000002 -5 APP -6 0003004000000000 -A 0001000000000000 -c SPRX --self-ctrl-flags 4000000000000000000000000000000000000000000000000000000000000002 -e $(PPU_PRX_TARGET) $(PPU_SPRX_TARGET)
-	scetool -0 SELF -1 TRUE -s FALSE -2 0A -3 1010000001000003 -4 01000002 -5 APP -6 0003004000000000 -A 0001000000000000 -c SPRX --self-ctrl-flags 4000000000000000000000000000000000000000000000000000000000000002 -e $(PPU_PRX_TARGET) $(PPU_SPRX_TARGET)
+	./scetool -0 SELF -1 TRUE -s FALSE -2 0A -3 1010000001000003 -4 01000002 -5 APP -6 0003004000000000 -A 0001000000000000 -c SPRX --self-ctrl-flags 4000000000000000000000000000000000000000000000000000000000000002 -e $(PPU_PRX_TARGET) $(PPU_SPRX_TARGET)
 
 include $(CELL_MK_DIR)/sdk.target.mk

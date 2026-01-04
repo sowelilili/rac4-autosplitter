@@ -1,10 +1,11 @@
 #include <sys/prx.h>
 
-#include "include/types.h"
+#include "include/customtypes.h"
 #include "include/timer.h"
 #include "include/common.h"
 
 #include "include/thread.h"
+#include "include/ratchetron.h"
 
 #include <semaphore.h>
 

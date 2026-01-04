@@ -2,6 +2,7 @@
 #define PS3MAPI_H
 
 #include "syscall8.h"
+#include "customtypes.h"
 
 #define SYSCALL8_OPCODE_PS3MAPI						0x7777
 
@@ -47,7 +48,9 @@
 static void ps3mapi_get_process_name_by_id(u32 pid, char *name, u16 size)
 {
 	memset(name, 0, size);
-	system_call_4(SC_COBRA_SYSCALL8, SYSCALL8_OPCODE_PS3MAPI, PS3MAPI_OPCODE_GET_PROC_NAME_BY_PID, (u64)pid, (u64)(u32)name);
+    u64 pid64 = (u64)pid;
+    u64 name64 = (u64)(u32)name; 
+	system_call_4(SC_COBRA_SYSCALL8, SYSCALL8_OPCODE_PS3MAPI, PS3MAPI_OPCODE_GET_PROC_NAME_BY_PID, pid, name);
 }
 
 /*static u32 get_current_pid(void)

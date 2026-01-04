@@ -7,7 +7,7 @@
 #include "vsh.h"
 
 #include "common.h"
-#include "types.h"
+#include "customtypes.h"
 
 static void show_msg(const char *text);
 static void show_status(const char *label, const char *status);

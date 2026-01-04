@@ -27,13 +27,12 @@
 
 #include <semaphore.h>
 
-#include "types.h"
-
 #include "ps3mapi.h"
 #include "buffer_size.h"
 #include "socket.h"
 #include "thread.h"
 #include "vsh_notify.h"
+#include "customtypes.h"
 
 #define APIPORT		(9671)  // Last 4 digits of Clank's serial number
 
@@ -66,5 +65,13 @@ static sys_ppu_thread_t thread_id_ps3mapi = SYS_PPU_THREAD_NONE;
 static sys_ppu_thread_t thread_id_data_channel_wait = SYS_PPU_THREAD_NONE;
 void ps3mapi_thread(__attribute__((unused)) u64 arg);
 void data_channel_wait_thread(__attribute__((unused)) u64 arg);
+
+// void debug_msg(const char *message);
+// void reallocate_memory_sub_area(void);
+// u32 add_memory_sub(struct MemorySub *mem, int sock_fd);
+// void remove_memory_sub(u32 id);
+// void remove_memory_sub_by_sock_fd(int sock_fd);
+// static void async_data_handle(u64 sa);
+// static void handleclient_ps3mapi(u64 conn_s_ps3mapi_p);
 
 #endif //RATCHETRON_H
