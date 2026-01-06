@@ -9,716 +9,85 @@
 #include <cell/pad.h>
 #include <sys/sys_types.h>
 
-#define VERSION "2.13"
-
-#define PS3MAPI_RECV_SIZE 2048
-#define PS3MAPI_MAX_LEN	383
-#define API_REVISION 4
-
-/**
- * Custom binary protocol for managing PS3MAPI. This can't end well, should probably had gone for an established
- *  protocol, but I'm not that smart.
- *
- * Protocol is very strict, doesn't have much recovery handling if the client mess things up.
- *
- * All commands are one byte, followed by whatever extra data is expected for the command.
- * Defined commands have a comment following them explaining how the commands are expected to look.
- * It's kind of defined like this:
- * <LABEL|TYPE:size>
- *
- * Size is amount of bytes, dynamic sizes like for strings and shit are specified as the label name. So like a MSG is
- *  like this:
- *  <CMD|B:1><SIZE|I:4><MSG|S:SIZE>
- *
- * Hope that's kinda clear.
- *
- * Types are defined as followed:
- *
- *  B: Byte
- *  H: Halfword (short/16-bit num)
- *  I: 32-bit integer
- *  S: String
- *
- *  Errors:
- *      0x0001: Message too long
- */
-
 typedef unsigned char BYTE;
 
-/// Server commands
-#define SRV_CMD_CONNECTED       (u8)0x01    // <CMD|B:1>
-#define SRV_CMD_VERSION         (u8)0x02    // <CMD|B:1><REVISION|I:4>
-#define SRV_CMD_MSG             (u8)0x03    // <CMD|B:1><SIZE|I:4><MSG|S:SIZE>
-#define SRV_CMD_ERROR           (u8)0x04    // <CMD|B:1><ERROR|H:1>
-#define SRV_CMD_MEMSET          (u8)0x05    // <CMD|B:1><PID|I:4><ADDR|I:4><SIZE|I:4><MEMORY:SIZE>
-#define SRV_CMD_MEM_CHANGED     (u8)0x06    // <CMD|B:1><MSID|I:4><SIZE|I:4><NEWVALUE:SIZE>
-#define SRV_CMD_CURRENT_GAME    (u8)0x07    // <CMD|B:1><SIZE|I:4><TITLEID:SIZE>
-#define SRV_CMD_INGAME_CHANGED  (u8)0x08    // <CMB|B:1><INGAME|B:1>
+// Commands
+#define CMD_RESET   0x01
+#define CMD_SPLIT   0x02
+#define CMD_PAUSE   0x03
+#define CMD_UNPAUSE 0x04
 
-/// Client commands
-#define CLT_CMD_NOTIFY          (u8)0x02    // <CMD|B:1><SIZE|I:4><MSG|S:SIZE>
-#define CLT_CMD_LIST_PROCESSES  (u8)0x03    // <CMD|B:1>
-#define CLT_CMD_MEMREAD         (u8)0x04    // <CMD|B:1><PID|I:4><ADDR|I:4><BYTES|I:4>
-#define CLT_CMD_MEMSET          (u8)0x05    // <CMD|B:1><PID|I:4><ADDR|I:4><SIZE|I:4><MEMORY:SIZE>
-#define CLT_CMD_TITLEID         (u8)0x06    // <CMD|B:1>
-#define CLT_CMD_TITLE           (u8)0x07    // <CMD|B:1>
-#define CLT_CMD_PAD_DATA        (u8)0x08    // <CMD|B:1>
-#define CLT_CMD_OPEN_ASYNC_DATA (u8)0x09    // <CMD|B:1><PORT|UINT:4>
-#define CLT_CMD_SUB_MEM         (u8)0x0a    // <CMD|B:1><PID|I:4><ADDR|I:4><SIZE|I:4><COND|B:1><CONDMEM:SIZE>
-#define CLT_CMD_FREEZE_MEM      (u8)0x0b    // <CMD|B:1><PID|I:4><ADDR|I:4><SIZE|I:4><COND|B:1><CONDMEM:SIZE>
-#define CLT_CMD_FREE_SUB        (u8)0x0c    // <CMD|B:1><MSID|I:4>
-#define CLT_CMD_ENABLE_DEBUG    (u8)0x0d    // <CMD|B:1>
-#define CLT_CMD_ALLOC_PAGE      (u8)0x0e    // <CMD|B:1><PID|I:4><SIZE|I:4><FLAGS|I:4><ISEXECUTABLE|I:4>
-#define CLT_CMD_LV2_POKE        (u8)0x0f    // <CMD|B:1><ADDR|I:8><VALUE|I:8>
+#define ADDR_QUITTING_HOOK  0x00013780
+#define ADDR_QUITTING_VAL   0x01700000
+#define ADDR_SOFTLOCKS      0x011C04C0
+#define ADDR_VOX_HP         0x449BEAD0
+#define ADDR_CUTSCENE_PTR   0x00B36DE8
+#define ADDR_LOADING_PLANET 0x009C3240
+// #define ADDR_REQUEST_PLANET 0x009C3240;
+// #define ADDR_REQUEST_LOAD   0x00B0FD84;
+#define ADDR_CURRENT_PLANET 0x0119353C
+#define ADDR_TUTORIAL_FLAG  0x00B1F46C
 
-#define MEM_SUB_TYPE_FREEZE     (u8)0x01
-#define MEM_SUB_TYPE_NOTIFY     (u8)0x02
+#define PLANET_MAINMENU      0
+#define PLANET_DREADZONE     1
+#define PLANET_GHOST_STATION 14
+#define PLANET_INTERIOR      15
 
-#define MEM_COND_ANY            (u8)0x01
-#define MEM_COND_CHANGED        (u8)0x02
-#define MEM_COND_ABOVE          (u8)0x03
-#define MEM_COND_BELOW          (u8)0x04
-#define MEM_COND_EQUAL          (u8)0x05
-#define MEM_COND_NOT_EQUAL      (u8)0x06
-
-#define RATCHETRON_CONNECT_NOTIF 	    "Ratchetron: Client connected [%s]\r\n"
-#define RATCHETRON_DISCONNECT_NOTIF     "Ratchetron: Client disconnected [%s]\r\n"
-
-#define MAX_NUM_SUBS 1024
 #define PID_BAD UINT32_MAX
 
-typedef struct MemorySub {
-    u32 addr;
-    u32 size;
-    u8 cond;
-    u64 value;  // if size is larger than u64, value is a ptr
-    u8 type;  // memory subscription or freeze
-} MemorySub;
+char prev_ingame;
 
-typedef struct MemorySubContainer {
-    struct MemorySub memory_sub;
-    u32 id;
-    u8 free;
-    u8 new;
-    int sock_fd;
-    u64 last_value;
-    u32 tick_updated;
-    u32 sent_last_tick;
-    struct MemorySubContainer* fwd;
-} MemorySubContainer;
-
-struct MemorySubContainer *memory_sub_area = 0;
-u32 memory_sub_size = 0;
-u32 current_pid = PID_BAD; 
-
-typedef struct AsyncDataDesc {
-    struct sockaddr_in sockaddr;
-    int open;
-    int tcp_sock_fd;
-} AsyncDataDesc;
-
-int reallocating = 0;
-int debug_enabled = 1;
-
-void debug_msg(const char *message) {
-    if (debug_enabled == 1) {
-        show_msg(message);
-    }
-}
-
-u32 try_set_pid() {
+unsigned int try_get_pid() {
     u32 pid_list[16];
-    { system_call_3(SC_COBRA_SYSCALL8, SYSCALL8_OPCODE_PS3MAPI, PS3MAPI_OPCODE_GET_ALL_PROC_PID, (u64)pid_list); } 
-    
+    { system_call_3(SC_COBRA_SYSCALL8, SYSCALL8_OPCODE_PS3MAPI, PS3MAPI_OPCODE_GET_ALL_PROC_PID, (u64)pid_list); }
     if (pid_list[2] != 0) {
-        current_pid = pid_list[2];
-        return 1;
+        return pid_list[2];
     }
     return PID_BAD;
 }
 
-// this doesn't work
-void reallocate_memory_sub_area() {
-    reallocating = 1;
-    memory_sub_area = (struct MemorySubContainer *)realloc(memory_sub_area, memory_sub_size);
+typedef struct GameState {
+    int   planet;
+    int   loadPlanet;
+    float voxHP;
+    int   cutscenePtr;
+    int   tutorialFlag;
+    int   isLoading;
+    char  quitRequested;
+} GameState;
 
-    // Fix fwd memory pointers
-    struct MemorySubContainer *current_btrfly = memory_sub_area;
-    while (1) {
-        if (current_btrfly->fwd == NULL) {
-            break;
-        }
-
-        current_btrfly->fwd = current_btrfly + 1;
-        current_btrfly = current_btrfly->fwd;
+GameState get_current_gamestate(unsigned int pid) {
+    GameState curr;
+    if (IS_INGAME && pid != PID_BAD) {
+        ps3mapi_get_memory(pid, ADDR_CURRENT_PLANET, (char*)&curr.planet, 4);
+        ps3mapi_get_memory(pid, ADDR_LOADING_PLANET, (char*)&curr.loadPlanet, 4);
+        ps3mapi_get_memory(pid, ADDR_VOX_HP, (char*)&curr.voxHP, 4);
+        ps3mapi_get_memory(pid, ADDR_CUTSCENE_PTR, (char*)&curr.cutscenePtr, 4);
+        ps3mapi_get_memory(pid, ADDR_TUTORIAL_FLAG, (char*)&curr.tutorialFlag, 4);
+        ps3mapi_get_memory(pid, ADDR_LOADING_PLANET, (char*)&curr.isLoading, 4);
+        ps3mapi_get_memory(pid, ADDR_QUITTING_VAL, (char*)&curr.quitRequested, 1);
     }
-
-    reallocating = 0;
+    return curr;
 }
 
-u32 add_memory_sub(struct MemorySub *mem, int sock_fd) {
-    struct MemorySubContainer btrfly;
-    btrfly.id = 0;
-    btrfly.free = 0;
-    btrfly.fwd = 0;
-    btrfly.new = 1;
-    btrfly.sock_fd = sock_fd;
-
-    memcpy(&btrfly, mem, sizeof(MemorySub));
-
-    struct MemorySubContainer *current_btrfly = memory_sub_area;
-    while (1) {
-        // Allocate more memory
-        if ((u64)current_btrfly + sizeof(MemorySubContainer) > (u64)memory_sub_area + memory_sub_size) {
-            debug_msg("DEBUG: Allocating more memory for MemorySubContainers");
-            memory_sub_size = memory_sub_size + 1024;
-            reallocate_memory_sub_area();
-        }
-
-        btrfly.fwd = (current_btrfly + 1);
-        if (current_btrfly->fwd == NULL) {
-            // when fwd butterfly is null it means we haven't allocated this one yet
-            memcpy(current_btrfly, &btrfly, sizeof(MemorySubContainer));
-            break;
-        }
-
-        if (current_btrfly->free == 1) {
-            memcpy(current_btrfly, &btrfly, sizeof(MemorySubContainer));
-            break;
-        }
-
-        btrfly.id++;
-        current_btrfly = current_btrfly->fwd;
-    }
-
-    return btrfly.id;
+char reset_needed(GameState prev, GameState curr) {
+    char started_loading = !prev.isLoading && curr.isLoading;
+    return started_loading && !curr.tutorialFlag && curr.loadPlanet == 1;
 }
 
-void remove_memory_sub(u32 id) {
-    struct MemorySubContainer* container = &memory_sub_area[id];
-    container->free = 1;
-    container->sent_last_tick = 0;
-    container->tick_updated = 0;
-}
-
-void remove_all_memory_subs() {
-    MemorySubContainer* curr = memory_sub_area;
-    while (curr->fwd != NULL) {
-        curr->free = 1;
-        curr->sent_last_tick = 0;
-        curr->tick_updated = 0;
-
-        curr = curr->fwd;
-    }
-
-    memset(memory_sub_area, 0, memory_sub_size);
-}
-
-void remove_memory_sub_by_sock_fd(int sock_fd) {
-    struct MemorySubContainer *memorySubContainer = memory_sub_area;
-    do {
-        if (memorySubContainer->free == 1) {  // we don't do anything with free'd stuff
-            memorySubContainer = memorySubContainer->fwd;
-            continue;
-        }
-
-        if (memorySubContainer->sock_fd == sock_fd) {
-            remove_memory_sub(memorySubContainer->id);
-        }
-
-        if (memorySubContainer->fwd == NULL) { // this means we reached the end
-            break;
-        }
-
-        memorySubContainer = memorySubContainer->fwd;
-    } while (1);
-}
-
-static int ps3mapi_patch_process_safe(u32 pid, u32 address, const char *new_value, int size) {
-    if (IS_INGAME) {
-        if (current_pid != PID_BAD || (current_pid == PID_BAD && try_set_pid())) {
-            return ps3mapi_patch_process(pid, address, new_value, size);
-        }
-        return 0;
-    } else if (current_pid != PID_BAD) {
-        remove_all_memory_subs();
-        current_pid = PID_BAD;
-    }
-    return 0;
-}
-
-static int ps3mapi_get_memory_safe(u32 pid, u32 address, char *mem, u32 size) {
-    if (IS_INGAME) {
-        if (current_pid != PID_BAD || (current_pid == PID_BAD && try_set_pid())) {
-            return ps3mapi_get_memory(pid, address, mem, size);
-        }
-    } else if (current_pid != PID_BAD) {
-        remove_all_memory_subs();
-        current_pid = PID_BAD;
-    }
-    return 0;
-}
-
-static ssize_t sendto_safe(int32_t s, const void *buf, size_t len, int32_t flags, const struct sockaddr *addr, socklen_t addrlen) {
-    ssize_t res = sendto(s, buf, len, flags, addr, addrlen);
-    if (res < 0) {
-        char buf[64];
-        sprintf(buf, "Error in sendto_safe: %d", res);
-        show_msg(buf);
-    }
-    return res;
-}
-
-static ssize_t send_safe(int s, const void *msg, size_t len, int flags) {
-    ssize_t res = send(s, msg, len, flags);
-    if (res < 0) {
-        char buf[64];
-        sprintf(buf, "Error in sendto_safe: %d", res);
-        show_msg(buf);
-    }
-    return res;
-}
-
-static void async_data_handle(u64 sa) {
-    char buffer[PS3MAPI_RECV_SIZE + 1];
-
-    struct AsyncDataDesc *desc = (struct AsyncDataDesc *)sa;
-
-    struct sockaddr_in sockaddr = desc->sockaddr;
-    int owning_sock = desc->tcp_sock_fd;
-
-    char str[INET_ADDRSTRLEN];
-    inet_ntop(AF_INET, &(sockaddr.sin_addr.s_addr), str, INET_ADDRSTRLEN);
-
-    sprintf(buffer, "DEBUG: Data channel opening with: %s:%d", str, htons(sockaddr.sin_port));
-    debug_msg(buffer);
-
-    int s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-    if(s < 0) {
-        show_msg("Failed to open data channel");
-        sys_ppu_thread_exit(0);
-    }
-
-    debug_msg("DEBUG: Opened async data channel");
-
-    const char *msg = "I was gonna tell you a joke about UDP\n";
-    sendto_safe(s, msg, strlen(msg)+1, 0, &sockaddr, sizeof(struct sockaddr_in));
-
-    u32 tick = 0;  // at 120 ticks per second it would take 414 days for this to overflow
-    while (desc->open == 1) {
-        if (reallocating == 1) {  // wait for reallocation to finish
-            continue;
-        }
-
-        struct MemorySubContainer *memorySubContainer = memory_sub_area;
-
-        // if (ingame_status != IS_INGAME) {
-        //     current_pid = PID_BAD;
-        //     ingame_status = IS_INGAME;
-
-        //     u8 resp[2] = { SRV_CMD_INGAME_CHANGED, ingame_status };
-        //     sendto(s, &resp, sizeof(resp), 0, &sockaddr, sizeof(struct sockaddr_in));
-        // }
-
-        // if (!IS_INGAME) {
-        //     current_pid = PID_BAD;
-        //     ingame_status = IS_INGAME;
-        // } else {
-
-        // }
-
-        if (IS_INGAME && current_pid == PID_BAD) {
-            if (!try_set_pid()) continue;
-        } else if (!IS_INGAME && current_pid != PID_BAD) {
-            remove_all_memory_subs();
-            current_pid = PID_BAD;
-        }
-
-        while (memorySubContainer->fwd != NULL && IS_INGAME) {
-            if (memorySubContainer->free == 1 || memorySubContainer->sock_fd != owning_sock) {  // we don't do anything with free'd stuff or stuff that doesn't belong to this connection
-                memorySubContainer = memorySubContainer->fwd;
-                continue;
-            }
-
-            struct MemorySub memorySub = memorySubContainer->memory_sub;
-            u64 curr_value;
-
-            ps3mapi_get_memory_safe(current_pid, memorySub.addr, (char*)&curr_value, memorySub.size);
-
-            int hit_conditional = 0;
-            switch(memorySub.cond) {
-                case MEM_COND_ANY: {
-                    hit_conditional = 1;
-                    break;
-                }
-                case MEM_COND_CHANGED: {
-                    if (memorySubContainer->new == 1 || curr_value != memorySubContainer->last_value) {
-                        memorySubContainer->new = 0;
-                        hit_conditional = 1;
-                    }
-                    break;
-                }
-                case MEM_COND_ABOVE: {
-                    if (curr_value > memorySub.value) {
-                        hit_conditional = 1;
-                    }
-                    break;
-                }
-                case MEM_COND_BELOW: {
-                    if (curr_value < memorySub.value) {
-                        hit_conditional = 1;
-                    }
-                    break;
-                }
-                case MEM_COND_EQUAL: {
-                    if (curr_value == memorySub.value) {
-                        hit_conditional = 1;
-                    }
-                    break;
-                }
-                case MEM_COND_NOT_EQUAL: {
-                    if (curr_value != memorySub.value) {
-                        hit_conditional = 1;
-                    }
-                    break;
-                }
-                default: {
-                    break;
-                }
-            }
-
-            if (hit_conditional == 1) {
-                if (memorySub.type == MEM_SUB_TYPE_FREEZE) {
-                    ps3mapi_patch_process_safe(current_pid, memorySub.addr, (const char*)&memorySub.value, memorySub.size);
-                } else {
-                    memorySubContainer->tick_updated = tick;
-                    memorySubContainer->sent_last_tick = tick;
-
-                    u8 resp[22] = {SRV_CMD_MEM_CHANGED};
-                    memcpy(&resp[1], &memorySubContainer->id, sizeof(memorySubContainer->id));
-                    memcpy(&resp[5], &memorySub.size, sizeof(memorySub.size));
-                    memcpy(&resp[9], &memorySubContainer->tick_updated, sizeof(memorySubContainer->tick_updated));
-                    memcpy(&resp[13], &curr_value, memorySub.size);
-
-                    if (IS_INGAME) {
-                        sendto_safe(s, &resp, sizeof(resp), 0, &sockaddr, sizeof(struct sockaddr_in));
-                    }
-                }
-            }
-
-            // since we're sending over UDP we just remind the client what the value was, if we lost any packets
-            // this will make sure the client will know
-            // this should remind the client every half a second (current_tick - last_sent_tick > 60)
-            if (memorySubContainer->memory_sub.type == MEM_SUB_TYPE_NOTIFY && tick - memorySubContainer->sent_last_tick > 60) {
-                memorySubContainer->sent_last_tick = tick;
-
-                u8 resp[22] = {SRV_CMD_MEM_CHANGED};
-                memcpy(&resp[1], &memorySubContainer->id, sizeof(memorySubContainer->id));
-                memcpy(&resp[5], &memorySub.size, sizeof(memorySub.size));
-                memcpy(&resp[9], &memorySubContainer->tick_updated, sizeof(memorySubContainer->tick_updated));
-                memcpy(&resp[13], &curr_value, memorySub.size);
-
-                if (IS_INGAME) {
-                    sendto_safe(s, &resp, sizeof(resp), 0, &sockaddr, sizeof(struct sockaddr_in));
-                }
-            }
-
-            memorySubContainer->last_value = curr_value;
-
-            memorySubContainer = memorySubContainer->fwd;
-        }
-
-        sys_ppu_thread_yield();
-        sys_timer_usleep(8333);  // loop should be running 120 times a second
-
-        tick++;
-    }
-
-    free(desc);
-    sys_ppu_thread_exit(0);
-}
-
-static void handleclient_ps3mapi(u64 conn_s_ps3mapi_p)
-{
-    int conn_s = (int)conn_s_ps3mapi_p;         // main communications socket
-
-    int connactive = 1;							// whether the ps3mapi connection is active or not
-
-    char buffer[PS3MAPI_RECV_SIZE + 1];
-
-    sys_net_sockinfo_t conn_info;
-    sys_net_get_sockinfo(conn_s, &conn_info, 1);
-
-    char ip_address[16];
-
-    int sock_flag = 1;
-    setsockopt(conn_s, IPPROTO_TCP, TCP_NODELAY, (char *) &sock_flag, sizeof(int));
-
-    // Start by sending connected message immediately followed by API version
-    BYTE conn_cmd[6] = {SRV_CMD_CONNECTED, SRV_CMD_VERSION};
-    uint32_t api_v = (uint32_t)API_REVISION;
-    memcpy(&conn_cmd[2], (char*)&api_v, 4);
-
-    send(conn_s, conn_cmd, sizeof(conn_cmd), 0);
-
-    u8 ip_len = sprintf(ip_address, "%s", inet_ntoa(conn_info.local_adr));
-    for(u8 n = 0; n < ip_len; n++) {
-        if(ip_address[n] == '.') {
-            ip_address[n] = ',';
-        }
-    }
-
-    sprintf(buffer, RATCHETRON_CONNECT_NOTIF, inet_ntoa(conn_info.remote_adr));
-    vshNotify_WithIcon(ICON_NETWORK, buffer);
-
-    // Allocate some system memory to use as buffer when setting and getting memory from a game
-    sys_addr_t sysmem = NULL;
-    if (sys_memory_allocate(BUFFER_SIZE_PS3MAPI, SYS_MEMORY_PAGE_SIZE_64K, &sysmem) != CELL_OK) {
-        show_msg("Ratchetron can't allocate system memory.");
-        // We should unload ourselves at this point, but unloading doesn't work for some reason.
-        return;
-    }
-
-    struct AsyncDataDesc *async_desc = malloc(sizeof(AsyncDataDesc));
-    memset(async_desc, 0, sizeof(AsyncDataDesc));
-
-    sys_ppu_thread_t async_t_id = SYS_PPU_THREAD_NONE;
-
-    while(connactive == 1) {
-        memset(buffer, 0, sizeof(buffer));
-
-        // Read command, 1 byte
-        // Flag 0x40 is MSG_DONTWAIT
-        if (recv(conn_s, buffer, 1, 0x0) > 0) {
-            switch(buffer[0]) {
-                case CLT_CMD_NOTIFY: {
-                    int msg_size = 0;
-                    char msg[2048];
-                    recv(conn_s, &msg_size, 4, 0);  // Read size of string
-
-                    if (msg_size >= 2048) {
-                        // Send error 0x0001
-                        // Should the read-buffer be emptied at this point?
-                        show_msg("Client tried to send too large message.");
-                        break;
-                    } else if (msg_size <= 0) {
-                        show_msg("Client tried to send message with size 0.");
-                    }
-
-                    recv(conn_s, msg, msg_size, 0);
-                    show_msg(msg);
-
-                    break;
-                }
-                case CLT_CMD_MEMREAD: {
-                    u32 pid = 0;
-                    u32 address = 0;
-                    u32 size = 0;
-                    recv(conn_s, &pid, 4, 0);
-                    recv(conn_s, &address, 4, 0);
-                    recv(conn_s, &size, 4, 0);
-
-                    char *mem = (char *)sysmem;
-
-                    if (IS_INGAME) {
-                        ps3mapi_get_memory_safe(pid, address, mem, size);
-                        send_safe(conn_s, mem, size, 0);
-                    }
-
-                    break;
-                }
-                case CLT_CMD_MEMSET: {
-                    u32 pid = 0;
-                    u32 address = 0;
-                    u32 size = 0;
-                    char *memory = (char*)sysmem;
-                    recv(conn_s, &pid, 4, 0);
-                    recv(conn_s, &address, 4, 0);
-                    recv(conn_s, &size, 4, 0);
-
-                    if (size >= 1024 * 64) {
-                        show_msg("Tried to set too much memory at a time. Pls don't");
-                        break;
-                    }
-
-                    char msg[64];
-                    sprintf(msg, "current_pid: %d", current_pid);
-                    debug_msg(msg);
-
-                    u32 n_bytes = 0;
-                    while (n_bytes < size) {
-                        n_bytes += (u32)recv(conn_s, memory, size, 0);
-                    }
-
-                    ps3mapi_patch_process_safe(pid, address, memory, size);
-                    break;
-                }
-                case CLT_CMD_LIST_PROCESSES: {
-                    u32 pid_list[16];
-                    { system_call_3(SC_COBRA_SYSCALL8, SYSCALL8_OPCODE_PS3MAPI, PS3MAPI_OPCODE_GET_ALL_PROC_PID, (u64)pid_list); }
-                    send_safe(conn_s, &pid_list, sizeof(pid_list), 0);
-                    break;
-                }
-                case CLT_CMD_TITLEID: {
-                    get_game_info();
-
-                    send_safe(conn_s, &_game_TitleID, sizeof(_game_TitleID), 0);
-                    break;
-                }
-                case CLT_CMD_TITLE: {
-                    get_game_info();
-
-                    send_safe(conn_s, &_game_Title, sizeof(_game_Title), 0);
-                    break;
-                }
-                case CLT_CMD_PAD_DATA: {
-                    // Don't know how to make this work globally throughout all games.
-                    // Might need to load a separate SPRX directly into the game and do IPC with it.
-                    // For some reason there's no easy way to get controller data in processes that aren't on-screen.
-
-//                    struct CellPadData paddata = pad_read();
-//
-//                    send(conn_s, &paddata, sizeof(CellPadData), 0);
-
-                    break;
-                }
-                case CLT_CMD_OPEN_ASYNC_DATA: {
-                    u32 port;
-                    recv(conn_s, &port, 4, 0);
-
-                    if (async_t_id != SYS_PPU_THREAD_NONE) {
-                        send_safe(conn_s, '\x02', 1, 0);
-                        break;
-                    }
-
-                    struct sockaddr_in *sa = &async_desc->sockaddr;
-                    socklen_t sin_len = sizeof(struct sockaddr_in);
-                    memset(sa, 0, sin_len);
-
-                    sa->sin_family = AF_INET;
-                    sa->sin_port = htons(port);
-                    sa->sin_addr.s_addr = inet_addr(inet_ntoa(conn_info.remote_adr));  // dumb
-
-                    char str[INET_ADDRSTRLEN];
-                    inet_ntop(AF_INET, &(sa->sin_addr.s_addr), str, INET_ADDRSTRLEN);
-
-                    async_desc->open = 1;
-                    async_desc->tcp_sock_fd = conn_s;
-
-                    if (sys_ppu_thread_create(&async_t_id, async_data_handle, (u64)async_desc, THREAD_PRIO_POLL, THREAD_STACK_SIZE_24KB, SYS_PPU_THREAD_CREATE_JOINABLE, THREAD_NAME_ASYNC_DATA) == CELL_OK) {
-                        send_safe(conn_s, '\x01', 1, 0);
-                    } else {
-                        send_safe(conn_s, '\x00', 1, 0);
-                    }
-                    break;
-                }
-                case CLT_CMD_SUB_MEM: {
-                    u32 pid;
-                    u32 addr;
-                    u32 size;
-                    u8 cond;
-                    recv(conn_s, &pid, sizeof(pid), 0);
-                    recv(conn_s, &addr, sizeof(addr), 0);
-                    recv(conn_s, &size, sizeof(size), 0);
-                    recv(conn_s, &cond, sizeof(cond), 0);
-
-                    struct MemorySub memorySub;
-                    memset(&memorySub, 0, sizeof(memorySub));
-
-                    memorySub.addr = addr;
-                    memorySub.size = size;
-                    memorySub.cond = cond;
-                    memorySub.type = MEM_SUB_TYPE_NOTIFY;
-                    memorySub.value = 0;
-
-                    if (size <= 8 && size != 0) {
-                        recv(conn_s, &memorySub.value, size, 0);
-                    } else if (size > 8) {
-                        // malloc
-                        send_safe(conn_s, '\xff\xff\xff\xff', 4, 0); // can't freeze or sub to values with size above 8 at this time
-                        break;
-                    }
-
-                    u32 sub_id = add_memory_sub(&memorySub, conn_s);
-                    send_safe(conn_s, &sub_id, sizeof(sub_id), 0);
-
-                    break;
-                }
-                case CLT_CMD_FREEZE_MEM: { // <CMD|B:1><PID|I:4><ADDR|I:4><SIZE|I:4><COND|B:1><CONDMEM:SIZE>
-                    u32 pid;
-                    u32 addr;
-                    u32 size;
-                    u8 cond;
-                    recv(conn_s, &pid, sizeof(pid), 0);
-                    recv(conn_s, &addr, sizeof(addr), 0);
-                    recv(conn_s, &size, sizeof(size), 0);
-                    recv(conn_s, &cond, sizeof(cond), 0);
-
-                    struct MemorySub memorySub;
-                    memset(&memorySub, 0, sizeof(memorySub));
-
-                    memorySub.addr = addr;
-                    memorySub.size = size;
-                    memorySub.cond = cond;
-                    memorySub.type = MEM_SUB_TYPE_FREEZE;
-
-                    if (size <= 8) {
-                        recv(conn_s, &memorySub.value, size, 0);
-                    } else {
-                        // malloc
-                        send_safe(conn_s, '\xff\xff\xff\xff', 4, 0); // can't freeze or sub to values with size above 8 at this time
-                        break;
-                    }
-
-                    u32 sub_id = add_memory_sub(&memorySub, conn_s);
-                    send_safe(conn_s, &sub_id, sizeof(sub_id), 0);
-
-                    break;
-                }
-                case CLT_CMD_FREE_SUB: {
-                    u32 mem_sub_id;
-                    recv(conn_s, &mem_sub_id, sizeof(mem_sub_id), 0);
-
-                    // remove_memory_sub(mem_sub_id);
-
-                    send_safe(conn_s, '\x01', 1, 0);
-
-                    break;
-                }
-                case CLT_CMD_ENABLE_DEBUG: {
-                    debug_enabled = 1;
-                    break;
-                }
-                default: {
-                    // error of some kind, recover?
-                }
-            }
-        } else {
-            connactive = 0;
-            break;
-        }
-    }
-
-    sys_memory_free(sysmem);
-
-    sprintf(buffer, RATCHETRON_DISCONNECT_NOTIF, inet_ntoa(conn_info.remote_adr));
-    vshNotify_WithIcon(ICON_NETWORK, buffer);
-
-    remove_memory_sub_by_sock_fd(conn_s);
-    sclose(&conn_s);
-
-    async_desc->open = 0;
-
-    sys_ppu_thread_exit(0);
+char split_needed(GameState prev, GameState curr) {
+    char did_planet_change = prev.loadPlanet != curr.loadPlanet;
+    char did_load_from_menu = prev.loadPlanet == 0;
+    char entering_interior = curr.loadPlanet == 15;
+    // char 
+
+    char on_interior = curr.planet == PLANET_INTERIOR;
+    char cutscene_changed = !prev.cutscenePtr && curr.cutscenePtr;
+    return on_interior && curr.voxHP < 0.0f && cutscene_changed;
 }
 
 void ps3mapi_thread(__attribute__((unused)) u64 arg)
 {
-    if (memory_sub_area == NULL) {
-        memory_sub_size = 1024 * sizeof(MemorySubContainer);
-        memory_sub_area = malloc(memory_sub_size);
-        memset(memory_sub_area, 0, memory_sub_size);
-    }
 
     int core_minversion = 0;
     {
@@ -726,63 +95,102 @@ void ps3mapi_thread(__attribute__((unused)) u64 arg)
         core_minversion = (int)(p1);
     }
 
-    // Check if ps3mapi core has a compatible min_version.
-    if((core_minversion != 0) && (PS3MAPI_CORE_MINVERSION == core_minversion)) {
-        int list_s = NONE;
+    // Check if ps3mapi core has a compatible min_version
+    if(!((core_minversion != 0) && (PS3MAPI_CORE_MINVERSION == core_minversion))) {
+        vshNotify_WithIcon(ICON_ERROR, (char *)"Internal PS3MAPI version not supported!");
+        sys_ppu_thread_exit(1);
+    }
+    
+    printf("rac4-autosplitter running!");
+    list_s = slisten(APIPORT, 128);
+    if (list_s < 0) {
+        printf("list_s error: %d", list_s);
+        sys_ppu_thread_exit(1);
+    }
+    active_socket[2] = list_s;
 
-        relisten:
-        if(working) {
-            list_s = slisten(APIPORT, 128);
-
-            char msg_buf[32];
-            sprintf(msg_buf, "Ratchetron (v%s) loaded!", VERSION);
-            show_msg(msg_buf);
-        } else {
-            goto end;
-        }
-
-        if(list_s < 0) {
-            //sys_ppu_thread_sleep(1);
-            if(working) goto relisten;
-            else goto end;
-        }
-
-        active_socket[2] = list_s;
-
-        while(working) {
-            //sys_ppu_thread_usleep(100000);
-            int conn_s_ps3mapi;
-
-            if (!working) {
-                goto end;
-            }
-
-            if((conn_s_ps3mapi = accept(list_s, NULL, NULL)) >= 0) {
-                sys_ppu_thread_t t_id;
-
-                if(working) {
-                    sys_ppu_thread_create(&t_id, handleclient_ps3mapi, (u64)conn_s_ps3mapi, THREAD_PRIO, THREAD_STACK_SIZE_PS3MAPI_CLI, SYS_PPU_THREAD_CREATE_NORMAL, THREAD02_NAME_PS3MAPI);
-                } else {
-                    sclose(&conn_s_ps3mapi);
-                    break;
-                }
-            } else if((sys_net_errno == SYS_NET_EBADF) || (sys_net_errno == SYS_NET_ENETDOWN)) {
-                sclose(&list_s);
-
-                if(working) {
-                    goto relisten;
-                } else {
-                    break;
-                }
-            }
-        }
-        end:
-        sclose(&list_s);
-    } else {
-        vshNotify_WithIcon(ICON_ERROR, (char *)"Ratchetron: Internal PS3MAPI version not supported!");
+    int conn = accept(list_s, NULL, NULL);
+    if (conn < 0) {
+        printf("conn error: %d", conn);
+        sys_ppu_thread_exit(1);
     }
 
-    free(memory_sub_area);
+    sys_net_sockinfo_t conn_info;
+    sys_net_get_sockinfo(conn_s, &conn_info, 1);
+
+    char ip_address[16];
+    int sock_flag = 1;
+    int res = setsockopt(conn_s, IPPROTO_TCP, TCP_NODELAY, (char *) &sock_flag, sizeof(int));
+    if (res < 0) {
+        printf("setsockopt error: %d", res);
+        sys_ppu_thread_exit(1);
+    }
+
+    int pid = PID_BAD;
+    // Wait until we're in game to start
+    while (!IS_INGAME && (pid = try_get_pid(), pid != PID_BAD)) {
+        sys_ppu_thread_yield();
+        sys_timer_sleep(5);
+    }
+    vshNotify_WithIcon(ICON_NETWORK, "Autosplitter connected!");
+
+    // Patch game to tell us when it's requested a quit
+    // This replaces some logging inside the game's quit-requested callback
+    unsigned int instr;
+    instr = 0x386000FF;
+    ps3mapi_patch_process(pid, ADDR_QUITTING_HOOK + 0, (const char*)&instr, 4);
+    instr = 0x3C800170;
+    ps3mapi_patch_process(pid, ADDR_QUITTING_HOOK + 4, (const char*)&instr, 4);
+    instr = 0x98640000;
+    ps3mapi_patch_process(pid, ADDR_QUITTING_HOOK + 8, (const char*)&instr, 4);
+
+    int error = 0;
+    GameState prev = get_current_gamestate(pid);
+    while (error > 0) {
+        // Game is quitting, stop reading memory and pause autosplitter
+        if (prev.quitRequested) {
+quit:       pid = PID_BAD;   
+            error = send(conn, CMD_PAUSE, 1, 0);
+            if (error < 0) break;
+        // We're loading back in, re-find PID then reconnect
+        } else if (IS_INGAME && pid == PID_BAD) {
+            pid = try_get_pid();
+            if (pid == PID_BAD) continue;
+
+            // ToD autosplitter waits here to avoid crashes so could be a good idea
+            sys_ppu_thread_yield();
+            sys_timer_sleep(8);
+
+            error = send(conn, CMD_UNPAUSE, 1, 0);
+            if (error < 0) break;
+        }
+
+        if (IS_INGAME && pid != PID_BAD) {
+            GameState curr = get_current_gamestate(pid);
+            // Stop processing, just send the stuff ASAP
+            if (curr.quitRequested)  {
+                prev = curr;
+                goto quit;
+            }
+
+            if (reset_needed(prev, curr)) {
+                error = send(conn, CMD_RESET, 1, 0);
+                if (error < 0) break;
+            } else if (split_needed(prev, curr)) {
+                error = send(conn, CMD_SPLIT, 1, 0);
+                if (error < 0) break;
+            }
+
+            prev = curr;
+        }
+
+        sys_ppu_thread_yield();
+        sys_timer_usleep(8333);
+    }
+
+    char buf[32];
+    sprintf("Autosplitter exiting: %d", error);
+    vshNotify_WithIcon(ICON_NETWORK, buf);
 
     sys_ppu_thread_exit(0);
 }
