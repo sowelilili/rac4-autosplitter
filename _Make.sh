@@ -1,4 +1,4 @@
 #!/bin/sh
 make
-rm ratchetron_server.elf
-rm ratchetron_server.sym
+rm rac4-autosplitter.elf
+rm rac4-autosplitter.sym

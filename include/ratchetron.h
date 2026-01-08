@@ -34,12 +34,12 @@
 #include "vsh_notify.h"
 #include "customtypes.h"
 
-#define APIPORT		(9671)  // Last 4 digits of Clank's serial number
+#define APIPORT		(9672)  
 
-#define THREAD_NAME_PS3MAPI						"api_server"
-#define THREAD02_NAME_PS3MAPI					"api_client"
-#define THREAD_NAME_ASYNC_DATA                  "api_async_data"
-#define THREAD_NAME_ASYNC_DATA_WAIT             "api_async_data_wait"
+#define THREAD_NAME_PS3MAPI						"api_server2"
+#define THREAD02_NAME_PS3MAPI					"api_client2"
+#define THREAD_NAME_ASYNC_DATA                  "api_async_data2"
+#define THREAD_NAME_ASYNC_DATA_WAIT             "api_async_data_wait2"
 
 #define	MSG_OOB		0x1
 #define	MSG_PEEK	0x2

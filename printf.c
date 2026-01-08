@@ -822,13 +822,13 @@ int snprintf(char *buffer, size_t len, const char *fmt, ...)
 
 #define PRINTF_MAX	128
 
+#define DEBUG_FILE
 #ifdef DEBUG_FILE
 
 static int debug_fd=-1;
-
-int printf(const char *fmt, ...) __attribute__ ((format (printf, 1, 2)));
-int printf(const char *fmt, ...) __attribute__ ((format (printf, 1, 2)));
-{
+// int printf(const char *fmt, ...) __attribute__ ((format (printf, 1, 2)));
+int printf2(const char *fmt, ...) 
+{ __attribute__ ((format (printf, 1, 2)))
 	char strBuf[PRINTF_MAX];
 	va_list args;
 	int i, written = 0;
@@ -858,6 +858,16 @@ int printf(const char *fmt, ...) __attribute__ ((format (printf, 1, 2)));
 
 #else
 extern int ttyWrite(int channel, const char* message, int length, int* written);
+// asm(".globl	ttyWrite"
+//         "ttyWrite:"
+// 	    "li      r11, 403"
+// 	    "mflr    r0"
+// 	    "std     r0, 0x10(sp)"
+// 	    "sc"
+// 	    "ld      r0, 0x10(sp)"
+// 	    "mtlr    r0"
+// 	    "blr");
+
 int printf(const char *fmt, ...)
 {
 	char strBuf[PRINTF_MAX];
@@ -867,7 +877,7 @@ int printf(const char *fmt, ...)
 	va_start(args, fmt);
 	i = vsnprintf(strBuf, PRINTF_MAX, fmt, args);
 	va_end(args);
-	ttyWrite(1, strBuf, i, &written);
+	// ttyWrite(1, strBuf, i, &written);
 	return written;
 }
 #endif /* DEBUG_FILE */

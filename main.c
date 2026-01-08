@@ -12,7 +12,7 @@
 int ratchetron_start(size_t args, void *argp);
 int ratchetron_stop(void);
 
-SYS_MODULE_INFO(Ratchetron, 0, 1, 1);
+SYS_MODULE_INFO(rac4-autosplitter, 0, 1, 1);
 SYS_MODULE_START(ratchetron_start);
 SYS_MODULE_STOP(ratchetron_stop);
 SYS_MODULE_EXIT(ratchetron_stop);
@@ -57,7 +57,7 @@ int ratchetron_stop(void)
 
 	_sys_ppu_thread_exit(0);
 
-    show_msg("Ratchetron unloaded!");
+    show_msg("Autosplitter unloaded!");
 
 	return SYS_PRX_STOP_OK;
 }

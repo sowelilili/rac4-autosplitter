@@ -15,7 +15,8 @@ CRT_HEAD += $(shell ppu-lv2-gcc -print-file-name'='ecrtn.o)
 CRT_TAIL += $(shell ppu-lv2-gcc -print-file-name'='crtend.o)
 
 PPU_SRCS = libc.c printf.c main.c ratchetron.c
-PPU_PRX_TARGET = ratchetron_server.prx
+# PPU_SRCS = libc.c main.c ratchetron.c
+PPU_PRX_TARGET = rac4-autosplitter.prx
 PPU_PRX_LDFLAGS += $(PRX_LDFLAGS_EXTRA)
 PPU_PRX_STRIP_FLAGS = -s
 PPU_PRX_LDLIBS	=	-lfs_stub -lnet_stub -lrtc_stub -lio_stub -lstdc_export_stub \
